@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Camera App</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, sans-serif;
+      margin: 0; padding: 16px;
+      display: grid; gap: 16px;
+      grid-template-columns: 1fr 320px;
+      min-height: 100vh; box-sizing: border-box;
+    }
+    header { grid-column: 1 / -1; }
+    .preview {
+      position: relative; background: #111; border-radius: 12px; overflow: hidden;
+      aspect-ratio: 16/9; display: grid; place-items: center;
+    }
+    video, canvas {
+      width: 100%; height: 100%; object-fit: cover;
+    }
+    .overlay {
+      position: absolute; inset: 0; pointer-events: none;
+      outline: 2px dashed rgba(255,255,255,0.25);
+    }
+    .sidebar {
+      display: grid; gap: 12px; align-content: start;
+    }
+    .controls { display: grid; gap: 8px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button, select {
+      padding: 10px 12px; border-radius: 10px; border: 1px solid #444;
+      background: #1e1e1e; color: #fff; cursor: pointer;
+    }
+    button.primary { background: #2b6ef6; border-color: #2b6ef6; color: #fff; }
+    button.recording { background: #c0392b; border-color: #c0392b; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .thumbs {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;
+    }
+    .thumbs img, .thumbs video { width: 100%; border-radius: 8px; }
+    .status { font-size: 0.9rem; opacity: 0.8; }
+    footer { grid-column: 1 / -1; opacity: 0.7; font-size: 0.9rem; }
+    @media (max-width: 900px) {
+      body { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Camera App</h1>
+    <p class="status" id="status">Ready. Grant camera permission to start.</p>
+  </header>
+
+  <section class="preview">
+    <video id="video" autoplay playsinline></video>
+    <canvas id="canvas" hidden></canvas>
+    <div class="overlay"></div>
+  </section>
+
+  <aside class="sidebar">
+    <div class="controls">
+      <div class="row">
+        <button id="start" class="primary">Start camera</button>
+        <button id="stop">Stop</button>
+        <button id="switch">Switch camera</button>
+      </div>
+
+      <label>
+        <strong>Resolution:</strong>
+        <select id="resolution">
+          <option value="default">Auto</option>
+          <option value="1280x720">1280 x 720</option>
+          <option value="1920x1080">1920 x 1080</option>
+          <option value="640x480">640 x 480</option>
+        </select>
+      </label>
+
+      <div class="row">
+        <button id="snap">Take photo</button>
+        <button id="record">Start recording</button>
+      </div>
+
+      <div class="row">
+        <button id="downloadPhoto" disabled>Download photo</button>
+        <button id="downloadVideo" disabled>Download video</button>
+      </div>
+
+      <p class="status" id="hint">
+        Tip: Use HTTPS or localhost for camera access. On mobile, “Switch camera” toggles front/back.
+      </p>
+    </div>
+
+    <div>
+      <h3>Captured items</h3>
+      <div class="thumbs" id="thumbs"></div>
+    </div>
+  </aside>
+
+  <footer>
+    Built with getUserMedia and MediaRecorder APIs. Some browsers/devices may limit resolutions or camera switching.
+  </footer>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('canvas');
+    const statusEl = document.getElementById('status');
+    const hintEl = document.getElementById('hint');
+
+    const btnStart = document.getElementById('start');
+    const btnStop = document.getElementById('stop');
+    const btnSwitch = document.getElementById('switch');
+    const btnSnap = document.getElementById('snap');
+    const btnRecord = document.getElementById('record');
+    const btnDownloadPhoto = document.getElementById('downloadPhoto');
+    const btnDownloadVideo = document.getElementById('downloadVideo');
+    const resolutionSel = document.getElementById('resolution');
+    const thumbs = document.getElementById('thumbs');
+
+    let stream = null;
+    let useFrontCamera = true; // try front by default on mobile
+    let lastPhotoBlob = null;
+    let recorder = null;
+    let recordedChunks = [];
+
+    function constraintFromSelection() {
+      const val = resolutionSel.value;
+      const base = {
+        audio: false,
+        video: {
+          facingMode: useFrontCamera ? 'user' : 'environment'
+        }
+      };
+      if (val !== 'default') {
+        const [w, h] = val.split('x').map(Number);
+        base.video.width = { ideal: w };
+        base.video.height = { ideal: h };
+      }
+      return base;
+    }
+
+    async function startCamera() {
+      stopCamera();
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraintFromSelection());
+        video.srcObject = stream;
+        setStatus('Camera started.');
+        toggleUI(true);
+      } catch (err) {
+        setStatus('Error: ' + err.message);
+        console.error(err);
+      }
+    }
+
+    function stopCamera() {
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      video.srcObject = null;
+      toggleUI(false);
+      setStatus('Camera stopped.');
+    }
+
+    function setStatus(msg) {
+      statusEl.textContent = msg;
+    }
+
+    function toggleUI(active) {
+      btnStop.disabled = !active;
+      btnSnap.disabled = !active;
+      btnRecord.disabled = !active;
+      btnSwitch.disabled = !active;
+      btnDownloadPhoto.disabled = !lastPhotoBlob;
+      btnDownloadVideo.disabled = recordedChunks.length === 0;
+    }
+
+    btnStart.addEventListener('click', startCamera);
+    btnStop.addEventListener('click', stopCamera);
+    btnSwitch.addEventListener('click', async () => {
+      useFrontCamera = !useFrontCamera;
+      await startCamera();
+      setStatus('Switched camera.');
+    });
+
+    resolutionSel.addEventListener('change', async () => {
+      if (stream) await startCamera();
+    });
+
+    btnSnap.addEventListener('click', () => {
+      if (!stream) return;
+      const track = stream.getVideoTracks()[0];
+      const settings = track.getSettings();
+      const w = settings.width || video.videoWidth || 1280;
+      const h = settings.height || video.videoHeight || 720;
+
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(video, 0, 0, w, h);
+      canvas.hidden = false;
+
+      canvas.toBlob(blob => {
+        lastPhotoBlob = blob;
+        btnDownloadPhoto.disabled = false;
+        addThumbImage(blob);
+        setStatus('Photo captured.');
+      }, 'image/png', 0.95);
+    });
+
+    btnDownloadPhoto.addEventListener('click', () => {
+      if (!lastPhotoBlob) return;
+      const url = URL.createObjectURL(lastPhotoBlob);
+      downloadURL(url, 'photo.png');
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    btnRecord.addEventListener('click', () => {
+      if (!stream) return;
+      if (recorder && recorder.state === 'recording') {
+        recorder.stop();
+        btnRecord.textContent = 'Start recording';
+        btnRecord.classList.remove('recording');
+        setStatus('Recording stopped.');
+        return;
+      }
+      recordedChunks = [];
+      try {
+        recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9,opus' });
+      } catch {
+        recorder = new MediaRecorder(stream); // fallback
+      }
+      recorder.ondataavailable = e => {
+        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(recordedChunks, { type: 'video/webm' });
+        addThumbVideo(blob);
+        btnDownloadVideo.disabled = recordedChunks.length === 0;
+      };
+      recorder.start();
+      btnRecord.textContent = 'Stop recording';
+      btnRecord.classList.add('recording');
+      setStatus('Recording...');
+    });
+
+    btnDownloadVideo.addEventListener('click', () => {
+      if (recordedChunks.length === 0) return;
+      const blob = new Blob(recordedChunks, { type: 'video/webm' });
+      const url = URL.createObjectURL(blob);
+      downloadURL(url, 'recording.webm');
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    function addThumbImage(blob) {
+      const url = URL.createObjectURL(blob);
+      const img = document.createElement('img');
+      img.src = url;
+      img.title = 'Photo';
+      thumbs.prepend(img);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    function addThumbVideo(blob) {
+      const url = URL.createObjectURL(blob);
+      const vid = document.createElement('video');
+      vid.src = url;
+      vid.controls = true;
+      vid.muted = true;
+      vid.title = 'Recording';
+      thumbs.prepend(vid);
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+    }
+
+    function downloadURL(url, filename) {
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    // Helpful environment hint
+    (function showHints() {
+      const isSecure = window.isSecureContext;
+      if (!isSecure && location.hostname !== 'localhost') {
+        hintEl.textContent = 'Run on HTTPS or localhost for camera access. Current context may block permissions.';
+      }
+    })();
+  </script>
+</body>
+</html>
